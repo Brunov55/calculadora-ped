@@ -1,0 +1,349 @@
+---
+/**
+ * Calculadora de Balance Hídrico Pediátrico
+ *
+ * Componente 100% client-side. Toda la lógica de cálculo vive en el
+ * <script> de abajo (Vanilla TS, bundleado por Vite). Los resultados se
+ * recalculan en tiempo real ante cada evento `input`.
+ *
+ * NOTA CLÍNICA: cuando falta un denominador válido (peso u horas) o los
+ * datos no permiten un cálculo real, se muestra "—" en lugar de un número
+ * basura (NaN / Infinity). Nunca mostramos un valor inventado.
+ */
+
+interface CampoEntrada {
+  id: string;
+  label: string;
+  unidad: string;
+  permiteNegativos?: boolean;
+  hint?: string;
+}
+
+const campos: CampoEntrada[] = [
+  { id: 'peso', label: 'Peso del paciente', unidad: 'kg' },
+  { id: 'horas', label: 'Horas evaluadas', unidad: 'h' },
+  { id: 'liquidos', label: 'Líquidos reales ingresados', unidad: 'ml' },
+  {
+    id: 'egresosMedidos',
+    label: 'Total de egresos medidos',
+    unidad: 'ml',
+    hint: 'Todo lo medido: orina + evacuaciones + vómitos + sondas + estomas. NO incluye pérdidas insensibles (se calculan aparte).',
+  },
+  {
+    id: 'orina',
+    label: 'Volumen de orina',
+    unidad: 'ml',
+    hint: 'Solo alimenta la Uresis Kilo Hora (UKH). No se vuelve a sumar al balance.',
+  },
+  {
+    id: 'heces',
+    label: 'Peso de las heces',
+    unidad: 'g',
+    hint: 'Solo alimenta el Gasto/Tasa Fecal. No se vuelve a sumar al balance.',
+  },
+  {
+    id: 'balanceAnterior',
+    label: 'Balance acumulativo anterior',
+    unidad: 'ml',
+    permiteNegativos: true,
+  },
+];
+
+interface CampoResultado {
+  id: string;
+  label: string;
+  unidad: string;
+}
+
+const resultados: CampoResultado[] = [
+  { id: 'sc', label: 'Superficie Corporal (SC)', unidad: 'm²' },
+  { id: 'pi', label: 'Pérdidas Insensibles (PI)', unidad: 'ml' },
+  { id: 'ukh', label: 'Uresis Kilo Hora (UKH)', unidad: 'ml/kg/h' },
+  { id: 'gf', label: 'Gasto Fecal (GF)', unidad: 'g/h' },
+  { id: 'tf', label: 'Tasa Fecal (TF)', unidad: 'g/kg/h' },
+  { id: 'balanceActual', label: 'Balance Actual', unidad: 'ml' },
+];
+---
+
+<section
+  class="mx-auto grid w-full max-w-5xl grid-cols-1 gap-6 lg:grid-cols-2"
+  aria-label="Calculadora de balance hídrico pediátrico"
+>
+  <!-- ===================== SECCIÓN A: ENTRADA ===================== -->
+  <form
+    id="bh-form"
+    novalidate
+    class="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm"
+    aria-label="Datos del paciente"
+  >
+    <header class="mb-6">
+      <h2 class="text-lg font-semibold text-slate-900">Datos del paciente</h2>
+      <p class="mt-1 text-sm text-slate-500">
+        Ingresá los valores. Los resultados se calculan en tiempo real.
+      </p>
+    </header>
+
+    <div class="flex flex-col gap-4">
+      {
+        campos.map((campo) => (
+          <div class="flex flex-col gap-1.5">
+            <label
+              for={campo.id}
+              class="text-sm font-medium text-slate-700"
+            >
+              {campo.label}
+              <span class="ml-1 font-normal text-slate-400">({campo.unidad})</span>
+            </label>
+            <input
+              type="number"
+              id={campo.id}
+              name={campo.id}
+              inputmode="decimal"
+              step="0.01"
+              min={campo.permiteNegativos ? undefined : '0'}
+              placeholder="0.00"
+              autocomplete="off"
+              class="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-slate-900 tabular-nums transition-colors placeholder:text-slate-400 hover:border-slate-400 focus:border-teal-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-teal-500/30"
+            />
+            {campo.hint && <p class="text-xs leading-snug text-slate-400">{campo.hint}</p>}
+          </div>
+        ))
+      }
+    </div>
+
+    <button
+      type="reset"
+      id="bh-reset"
+      class="mt-6 w-full rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium text-slate-600 transition-colors hover:bg-slate-100 focus:outline-none focus:ring-2 focus:ring-slate-400/40"
+    >
+      Limpiar campos
+    </button>
+  </form>
+
+  <!-- ===================== SECCIÓN B: RESULTADOS ===================== -->
+  <div
+    class="flex flex-col gap-4"
+    aria-live="polite"
+    aria-atomic="true"
+    aria-label="Resultados calculados"
+  >
+    <header class="px-1">
+      <h2 class="text-lg font-semibold text-slate-900">Resultados</h2>
+      <p class="mt-1 text-sm text-slate-500">Cálculo en tiempo real (2 decimales).</p>
+    </header>
+
+    <!-- Grilla de resultados intermedios -->
+    <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+      {
+        resultados.map((r) => (
+          <div class="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+            <p class="text-xs font-medium uppercase tracking-wide text-slate-500">
+              {r.label}
+            </p>
+            <p class="mt-1 flex items-baseline gap-1">
+              <span
+                id={`out-${r.id}`}
+                class="text-2xl font-semibold tabular-nums text-slate-900"
+              >
+                —
+              </span>
+              <span class="text-sm text-slate-400">{r.unidad}</span>
+            </p>
+          </div>
+        ))
+      }
+    </div>
+
+    <!-- Tarjeta destacada: Balance Acumulativo -->
+    <div
+      id="card-balanceAcum"
+      class="rounded-xl border border-slate-200 bg-white p-5 shadow-sm transition-colors"
+    >
+      <div class="flex items-center justify-between">
+        <p class="text-xs font-medium uppercase tracking-wide text-slate-500">
+          Balance Acumulativo
+        </p>
+        <span
+          id="badge-balanceAcum"
+          class="rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-semibold text-slate-500"
+        >
+          —
+        </span>
+      </div>
+      <p class="mt-1 flex items-baseline gap-1">
+        <span
+          id="out-balanceAcum"
+          class="text-3xl font-bold tabular-nums text-slate-900"
+        >
+          —
+        </span>
+        <span class="text-sm text-slate-400">ml</span>
+      </p>
+    </div>
+  </div>
+</section>
+
+<script>
+  // ---------------------------------------------------------------------------
+  // Lógica de cálculo — Vanilla TypeScript (bundleado por Vite en el cliente)
+  // ---------------------------------------------------------------------------
+
+  const form = document.getElementById('bh-form') as HTMLFormElement | null;
+  if (form) {
+    /**
+     * Lee un input numérico. Devuelve NaN si está vacío o no es un número
+     * finito, para poder distinguir "sin dato" de "0" real.
+     */
+    const leer = (id: string): number => {
+      const el = document.getElementById(id) as HTMLInputElement | null;
+      if (!el || el.value.trim() === '') return NaN;
+      const n = Number(el.value);
+      return Number.isFinite(n) ? n : NaN;
+    };
+
+    const escribir = (id: string, texto: string) => {
+      const el = document.getElementById(id);
+      if (el) el.textContent = texto;
+    };
+
+    /** Formatea a 2 decimales; muestra "—" si el valor no es válido/finito. */
+    const fmt = (n: number): string =>
+      Number.isFinite(n) ? n.toFixed(2) : '—';
+
+    /** Trata NaN (campo vacío) como 0 para las sumas/restas de balance. */
+    const oCero = (n: number): number => (Number.isFinite(n) ? n : 0);
+
+    const calcular = () => {
+      const peso = leer('peso');
+      const horas = leer('horas');
+      const orina = leer('orina');
+      const heces = leer('heces');
+      const liquidos = leer('liquidos');
+      const egresosMedidos = leer('egresosMedidos');
+      const balanceAnterior = leer('balanceAnterior');
+
+      const pesoValido = Number.isFinite(peso) && peso > 0;
+      const horasValidas = Number.isFinite(horas) && horas > 0;
+
+      // Superficie Corporal (m²) — depende del peso.
+      let sc = NaN;
+      if (pesoValido) {
+        sc =
+          peso < 10
+            ? (peso * 4 + 9) / 100
+            : (peso * 4 + 7) / (peso + 90);
+      }
+
+      // Pérdidas Insensibles (ml) — requiere SC y horas.
+      let pi = NaN;
+      if (Number.isFinite(sc) && horasValidas) {
+        pi = (peso < 10 ? 33.3 : 25) * horas * sc;
+      }
+
+      // Uresis Kilo Hora (ml/kg/h) — requiere peso y horas (denominadores).
+      const ukh =
+        pesoValido && horasValidas ? oCero(orina) / peso / horas : NaN;
+
+      // Gasto Fecal (g/h) — requiere horas.
+      const gf = horasValidas ? oCero(heces) / horas : NaN;
+
+      // Tasa Fecal (g/kg/h) — requiere Gasto Fecal y peso.
+      const tf = Number.isFinite(gf) && pesoValido ? gf / peso : NaN;
+
+      // Balance Actual (ml) = Líquidos − (Egresos medidos + PI).
+      // Egresos medidos = total real de la hoja (orina + evacuaciones +
+      // vómitos + sondas + estomas). Orina y heces NO se suman acá: solo
+      // alimentan los indicadores UKH / GF / TF, para no contarlos dos veces.
+      let balanceActual = NaN;
+      if (Number.isFinite(pi)) {
+        const egresos = oCero(egresosMedidos) + pi;
+        balanceActual = oCero(liquidos) - egresos;
+      }
+
+      // Balance Acumulativo (ml) = Balance Actual + Balance anterior.
+      const balanceAcum = Number.isFinite(balanceActual)
+        ? balanceActual + oCero(balanceAnterior)
+        : NaN;
+
+      // --- Volcado al DOM ---
+      escribir('out-sc', fmt(sc));
+      escribir('out-pi', fmt(pi));
+      escribir('out-ukh', fmt(ukh));
+      escribir('out-gf', fmt(gf));
+      escribir('out-tf', fmt(tf));
+      escribir('out-balanceActual', fmt(balanceActual));
+      escribir('out-balanceAcum', fmt(balanceAcum));
+
+      // --- Indicador visual del Balance Acumulativo ---
+      pintarBalance(balanceAcum);
+    };
+
+    const pintarBalance = (valor: number) => {
+      const card = document.getElementById('card-balanceAcum');
+      const out = document.getElementById('out-balanceAcum');
+      const badge = document.getElementById('badge-balanceAcum');
+      if (!card || !out || !badge) return;
+
+      const neutro = [
+        'border-slate-200',
+        'bg-white',
+        'text-slate-900',
+        'bg-slate-100',
+        'text-slate-500',
+      ];
+      const positivo = [
+        'border-emerald-300',
+        'bg-emerald-50',
+        'text-emerald-700',
+        'bg-emerald-100',
+      ];
+      const negativo = [
+        'border-red-300',
+        'bg-red-50',
+        'text-red-700',
+        'bg-red-100',
+      ];
+      card.classList.remove(...neutro, ...positivo, ...negativo);
+      out.classList.remove('text-slate-900', 'text-emerald-700', 'text-red-700');
+      badge.classList.remove(
+        'bg-slate-100',
+        'text-slate-500',
+        'bg-emerald-100',
+        'text-emerald-700',
+        'bg-red-100',
+        'text-red-700',
+      );
+
+      if (!Number.isFinite(valor)) {
+        card.classList.add('border-slate-200', 'bg-white');
+        out.classList.add('text-slate-900');
+        badge.classList.add('bg-slate-100', 'text-slate-500');
+        badge.textContent = '—';
+        return;
+      }
+
+      if (valor < 0) {
+        // Negativo → riesgo de deshidratación.
+        card.classList.add('border-red-300', 'bg-red-50');
+        out.classList.add('text-red-700');
+        badge.classList.add('bg-red-100', 'text-red-700');
+        badge.textContent = 'Negativo';
+      } else {
+        // Positivo o cero → neutro/favorable.
+        card.classList.add('border-emerald-300', 'bg-emerald-50');
+        out.classList.add('text-emerald-700');
+        badge.classList.add('bg-emerald-100', 'text-emerald-700');
+        badge.textContent = valor === 0 ? 'Neutro' : 'Positivo';
+      }
+    };
+
+    form.addEventListener('input', calcular);
+    form.addEventListener('reset', () => {
+      // El reset limpia los inputs de forma nativa; recalculamos en el
+      // próximo tick para reflejar los campos ya vacíos.
+      requestAnimationFrame(calcular);
+    });
+
+    calcular();
+  }
+</script>
